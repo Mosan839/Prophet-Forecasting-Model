@@ -1,0 +1,246 @@
+---
+title: "Prophet Forecasting On Airline Passengers" 
+subtitle: "Coursework 1" 
+author: "Mosan Shahzad" 
+date: "17/03/2026" 
+output: 
+  html_document:
+    toc: true
+    toc_float: true
+    theme: spacelab 
+    highlight: tango
+---
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE)
+```
+```{r echo = FALSE}
+# Packages ------------------------------------------
+library(prophet)
+library(zoo)
+library(ggplot2)
+```
+
+
+
+# Introduction
+
+
+
+This project conducts a time series analysis on the AirPassengers dataset, which records the monthly number of passengers travelling on international flights. The aim is to develop a deeper understanding of the dataset and produce meaningful predictions through future forecasting.
+To achieve this, the analysis explores the underlying trend and seasonal components of the time series, before applying Meta's Prophet forecasting model to project future international passenger numbers.
+
+<br>
+
+# About The AirPassenger Dataset
+
+
+The dataset used in this analysis is the built-in AirPassengers dataset in R. It records monthly international airline passenger numbers, spanning from January 1949 to December 1960, where each observation represents the total number of passengers in thousands.  This covers a period of 12 years, giving a total of 144 monthly observations.
+
+
+```{r}
+data(AirPassengers)
+
+# Creating a data frame
+air_data <- data.frame(
+    ds = as.Date(as.yearmon(time(AirPassengers))), # Extracts time index, converts to year-month format and then into a date object
+    y = as.numeric(AirPassengers) # Produces the raw passenger data as numerics
+)
+
+
+
+```
+
+<br>
+
+# Exploratory Analysis
+
+
+```{r}
+# Plot the data
+ggplot( air_data, aes( x = ds, y = y )) +
+    geom_line() +
+    labs(
+        title = "Monthly Airline Passengers",
+        x = "Year",
+        y = "Passengers (thousands)"
+)
+```
+
+
+The initial plot of the AirPassengers dataset reveals two prominent features of the data. First, there is a clear and consistent upward trend in passenger numbers over the 12-year period, suggesting that this trend can be modelled parametrically using linear regression. Second, the data exhibits a strong and repeating seasonal pattern, with passenger numbers rising and falling at regular intervals each year, likely reflecting predictable peaks in travel demand such as summer holidays.
+
+<br>
+
+# Linear Trend Analysis
+
+
+We apply a linear model to capture the overall trend in the data:
+
+$$
+m_t = B_0 + B_1 x
+$$
+
+```{r Linear-Trend, echo = TRUE}
+trend_model<-lm(y~ds, data = air_data)
+summary(trend_model) 
+```
+
+<br>
+
+The parameters are estimated by minimising the sum of squared residuals, yielding:
+
+<center>
+$$B_0 = 7.600 \times e^{2}, \quad B_1 = 8.729 \times e^{-2}$$
+</center>
+
+Both estimates are highly statistically significant, as indicated by the *** notation and p-values of less than $2×e^{-16}$. This suggests that the baseline passenger count is approximately 760, with passenger numbers increasing at a rate of 0.08729 per month.
+
+
+The model demonstrates strong explanatory power, with an $R^2$ value of 0.8535, indicating that 85.35% of the variance in passenger numbers is explained by the linear trend alone. The adjusted $R^2$ of 0.8525 is nearly identical, confirming that the model's performance is not artificially inflated by the inclusion of additional variables.
+
+<br>
+
+
+```{r}
+ggplot( air_data, aes( x = ds, y = y )) +
+    geom_line() +
+    geom_smooth(method = "lm", se = FALSE) +
+    labs(
+        title = "Monthly Airline Passengers",
+        x = "Year",
+        y = "Passengers (thousands)"
+    )
+
+```
+
+<br>
+
+# Moving Average Analysis
+
+
+To complement the parametric linear trend, a 12-month trailing moving average was computed using stats::filter(), applying equal weights of $1/12$ across a window of 12 months. The argument sides = 1 specifies a one-sided, backwards-looking filter, meaning the smoothed value at any given month is calculated as the average of that month and the 11 preceding months:
+
+
+
+$$
+MA_t = \frac{1}{12} \sum_{i=0}^{11} y_{t-i}
+$$
+
+This ensures no future data points are used in the calculation, making it a realistic reflection of what would be observable at each point in time. As a consequence, the first 11 observations are returned as N/A, since there are insufficient past values to fill the 12-month window.
+
+
+```{r Moving-Avg, echo = TRUE}
+air_data$moving_average <- stats::filter(
+    air_data$y,
+    rep(1/12,12),
+    sides = 1 # averages the past 11 points
+)
+```
+
+```{r}
+
+ggplot(air_data, aes(x = ds)) +
+    geom_line(aes(y = y), alpha = 0.5) +
+    geom_line(aes(y = moving_average), colour = "red") +
+    labs(
+        title = "Passenger Numbers with 12-Month Moving Average",
+        x = "Year",
+        y = "Passengers (thousands)"
+    )
+
+```
+
+
+The result plotted alongside the raw passenger data using ggplot2, with the raw series rendered in grey at reduced opacity and the moving average overlaid in red. This visual contrast highlights how the moving average strips away short-term seasonal fluctuations, leaving a clearer view of the underlying long-term trend — though as expected from a non-parametric method, it is less uniformly smooth than the fitted linear regression line.
+
+<br>
+
+# Prophet Forecasting Model
+
+
+The forecast dataframe produced by Prophet contains several key columns worth noting:
+
+
+
+- **trend** — the underlying trend component at each time point, rising steadily from 107.35 in January 1949, confirming the strong linear growth identified earlier
+
+- **additive_terms** — the seasonal component added on top of the trend, capturing the repeating yearly pattern
+
+- **yearly** — the specific yearly seasonality values, which are identical to the additive terms here since no other seasonality components were specified
+
+- **yhat** — the final forecast value, combining trend and seasonality, e.g. 85.87 for January 1949
+
+- **yhat_lower / yhat_upper** — the uncertainty interval bounds around each forecast value, for example ranging from 58.91 to 114.58 for January 1949
+
+- **multiplicative_terms** — all zero throughout, confirming that Prophet is operating in additive mode, meaning seasonality is added to the trend rather than multiplied by it
+
+<br>
+
+```{r Prophet-Model, echo = TRUE}
+prophet_model = prophet(air_data)
+
+# create future dates
+future_dates <- make_future_dataframe(
+    prophet_model,
+    periods = 120,
+    freq = "month"
+    )
+prophet_forecast = predict(prophet_model,future_dates)
+head(prophet_forecast)
+```
+
+<br>
+
+```{r}
+plot(prophet_model,prophet_forecast)
+```
+
+
+The plot of the Prophet forecast reveals several notable features. The black dots represent the original observed passenger numbers, and the blue line represents the fitted and forecasted values. The shaded blue band denotes the uncertainty interval, which widens as the forecast extends further into the future, reflecting growing uncertainty over time — a natural and expected property of any forecasting model.
+The forecast closely tracks the observed data across the training period from 1949 to 1960, capturing both the upward trend and the seasonal fluctuations accurately. Beyond 1960, the model projects continued strong growth in passenger numbers, with the seasonal pattern persisting throughout the forecast horizon, reaching an estimated range of approximately 750 to 850 passengers by 1970.
+
+<br>
+
+# Trend and Seasonal Components
+
+
+The component plot produced by prophet_plot_components() decomposes the forecast into its individual parts, allowing the trend and seasonality to be examined separately.
+
+
+
+```{r}
+prophet_plot_components(prophet_model, prophet_forecast)
+```
+
+<br>
+
+**Trend Component**
+The upper plot displays the long-term trend extracted by Prophet. It shows a clear, consistently increasing trajectory in passenger numbers across the entire time period from 1949 through to the forecast horizon of 1971. The trend rises from approximately 125 passengers in 1949 to a projected value of around 850 by 1971, confirming the strong linear growth that was identified in the earlier regression analysis. Notably, the trend line is remarkably smooth and uniform, suggesting that Prophet has not detected any significant changepoints that would alter the rate of growth over time.
+
+**Yearly Seasonality Component**
+The lower plot displays the yearly seasonality pattern, expressed as an additive contribution to the trend across the calendar year. Several features stand out:
+
+Passenger numbers tend to dip in early January, reflecting a post-holiday decline in travel demand
+There is a moderate rise around March to April, likely corresponding to spring travel
+The most prominent feature is a sharp peak in the summer months of June to August, consistent with the well-known surge in holiday travel during this period
+Numbers then decline steadily through autumn, before dropping sharply again towards the end of December
+
+The seasonal component fluctuates between approximately -75 and +65, indicating that seasonality adds or subtracts up to roughly 70 passengers from the trend at its most extreme points. This is a substantial seasonal effect and reinforces the importance of accounting for seasonality in this forecasting model.
+
+<br>
+
+# Conclusion
+
+
+This analysis set out to explore the AirPassengers dataset and produce a meaningful forecast of future international airline passenger numbers. Through a combination of exploratory analysis, trend modelling, and forecasting, several key findings emerged.
+
+The data exhibited two dominant features: a strong and consistent upward trend in passenger numbers across the full 12-year observation period, and a clear repeating seasonal pattern, with demand peaking during the summer months and dipping in the winter. These features were identified through visual inspection of the raw data and subsequently confirmed through both parametric and non-parametric trend estimation.
+
+The linear regression model provided a concise parametric summary of the trend, with an $R^2$ of 0.8535 confirming that 85.35% of the variance in passenger numbers is explained by the linear trend alone. The 12-month trailing moving average complemented this by offering a data-driven, assumption-free view of the same trend, with both approaches arriving at consistent conclusions.
+
+Meta's Prophet forecasting model was then applied to project passenger numbers 120 months beyond the final observation. The model successfully captured both the upward trend and the yearly seasonal pattern, producing a forecast that projects continued strong growth in passenger numbers through to 1971, with the familiar seasonal cycle persisting throughout. The widening uncertainty intervals in the forecast plot appropriately reflect the growing uncertainty inherent in longer-range predictions.
+
+Overall, the AirPassengers dataset proved to be a well-structured and highly forecastable time series, with Prophet demonstrating strong performance in capturing its underlying components.
+
+
+
